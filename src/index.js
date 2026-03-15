@@ -189,17 +189,21 @@ function setupIpc() {
     });
 
     // ── Notes ─────────────────────────────────────────────────────────────────
-    ipcMain.handle('notes:summarize', async (_, text) => {
+    ipcMain.handle('notes:summarize', async (_, payload) => {
+        const text     = typeof payload === 'string' ? payload : payload.text;
+        const chatMode = typeof payload === 'object'  ? (payload.chatMode || 'claude') : 'claude';
         try {
-            return await ai.summarizeNotes(text);
+            return await ai.summarizeNotes(text, chatMode);
         } catch (err) {
             throw new Error(err.message);
         }
     });
 
-    ipcMain.handle('notes:extract-actions', async (_, text) => {
+    ipcMain.handle('notes:extract-actions', async (_, payload) => {
+        const text     = typeof payload === 'string' ? payload : payload.text;
+        const chatMode = typeof payload === 'object'  ? (payload.chatMode || 'gpt') : 'gpt';
         try {
-            return await ai.extractActionItems(text);
+            return await ai.extractActionItems(text, chatMode);
         } catch (err) {
             throw new Error(err.message);
         }

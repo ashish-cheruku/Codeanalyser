@@ -234,6 +234,34 @@ async function sendMessage(userMessage, chatMode = 'fast') {
 }
 
 // ── Non-streaming calls (Notes AI) ────────────────────────────────────────────
+async function callGroqOnce(systemPrompt, userText) {
+    const creds  = storage.getCredentials();
+    const apiKey = (creds.groqApiKey || process.env.GROQ_API_KEY || '').trim();
+    if (!apiKey) throw new Error('No Groq API key configured. Add it in Settings.');
+    const settings = storage.getSettings();
+    const model  = settings.groqModel || MODEL_FAST;
+
+    const res = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            model,
+            messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userText }],
+            stream: false,
+            max_tokens: 4096,
+            temperature: 0.3,
+        }),
+    });
+
+    if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error?.message || `Groq ${res.status}: ${res.statusText}`);
+    }
+
+    const data = await res.json();
+    return (data.choices?.[0]?.message?.content || '').trim();
+}
+
 async function callAnthropicOnce(systemPrompt, userText) {
     const creds  = storage.getCredentials();
     const apiKey = (creds.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '').trim();
@@ -296,22 +324,24 @@ async function callOpenAIOnce(systemPrompt, userText) {
     return (data.choices?.[0]?.message?.content || '').trim();
 }
 
-// Notes: Summarize → Claude Sonnet 4.6
-async function summarizeNotes(notesText) {
+// Notes: Summarize — model follows chatMode
+async function summarizeNotes(notesText, chatMode = 'claude') {
     const truncated = notesText.length > 12000 ? notesText.slice(0, 12000) + '\n\n[...truncated]' : notesText;
-    return callAnthropicOnce(
-        'You are an expert meeting note summarizer. Create a clear, well-structured summary using markdown. Include: key topics discussed, main decisions made, important insights, and any notable quotes. Be concise but comprehensive.',
-        `Summarize these notes:\n\n${truncated}`
-    );
+    const sys  = 'You are an expert meeting note summarizer. Create a clear, well-structured summary using markdown. Include: key topics discussed, main decisions made, important insights, and any notable quotes. Be concise but comprehensive.';
+    const user = `Summarize these notes:\n\n${truncated}`;
+    if (chatMode === 'gpt')    return callOpenAIOnce(sys, user);
+    if (chatMode === 'fast')   return callGroqOnce(sys, user);
+    return callAnthropicOnce(sys, user); // 'claude' default
 }
 
-// Notes: Action Items → GPT-5.4
-async function extractActionItems(notesText) {
+// Notes: Action Items — model follows chatMode
+async function extractActionItems(notesText, chatMode = 'gpt') {
     const truncated = notesText.length > 12000 ? notesText.slice(0, 12000) + '\n\n[...truncated]' : notesText;
-    return callOpenAIOnce(
-        'You are an expert at identifying action items from meeting notes. Extract all actionable tasks, commitments, and follow-ups. Format as a markdown checklist using "- [ ] " for each item. Include who is responsible and deadlines if mentioned. Group related items under headings if there are many.',
-        `Extract action items from these notes:\n\n${truncated}`
-    );
+    const sys  = 'You are an expert at identifying action items from meeting notes. Extract all actionable tasks, commitments, and follow-ups. Format as a markdown checklist using "- [ ] " for each item. Include who is responsible and deadlines if mentioned. Group related items under headings if there are many.';
+    const user = `Extract action items from these notes:\n\n${truncated}`;
+    if (chatMode === 'claude') return callAnthropicOnce(sys, user);
+    if (chatMode === 'fast')   return callGroqOnce(sys, user);
+    return callOpenAIOnce(sys, user); // 'gpt' default
 }
 
 module.exports = { transcribeAudio, sendMessage, clearHistory, summarizeNotes, extractActionItems };

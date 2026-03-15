@@ -403,27 +403,18 @@
         font-style: italic;
     }
 
-    /* ── Input bar ───────────────────────────────────────────────────────────── */
-    #input-bar {
-        padding: 8px 14px 12px;
-        background: var(--surface);
-        border-top: 1px solid var(--border-subtle);
+    /* ── Model bar (global — always visible) ─────────────────────────────────── */
+    #model-bar {
         display: flex;
-        flex-direction: column;
-        gap: 7px;
+        align-items: center;
+        gap: 4px;
+        padding: 5px 14px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border-subtle);
         flex-shrink: 0;
     }
 
-    #input-top-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-
     /* ── Model chips ─────────────────────────────────────────────────────────── */
-    #model-chips { display: flex; gap: 4px; }
-
     .model-chip {
         padding: 3px 10px;
         border-radius: 20px;
@@ -456,7 +447,19 @@
         letter-spacing: 0.2px;
     }
 
+    /* ── Input bar ───────────────────────────────────────────────────────────── */
+    #input-bar {
+        padding: 10px 14px 12px;
+        background: var(--surface);
+        border-top: 1px solid var(--border-subtle);
+        display: flex;
+        gap: 8px;
+        align-items: flex-end;
+        flex-shrink: 0;
+    }
+
     #input-wrap {
+        flex: 1;
         background: var(--surface-2);
         border: 1px solid var(--border);
         border-radius: var(--radius);
@@ -1117,6 +1120,13 @@
         </button>
     </div>
 
+    <!-- ── Model bar (global — visible on both tabs) ─────────────────────────── -->
+    <div id="model-bar">
+        <button class="model-chip active" data-mode="fast">⚡ Fast</button>
+        <button class="model-chip" data-mode="claude">🧠 Claude</button>
+        <button class="model-chip" data-mode="gpt">🔮 GPT</button>
+    </div>
+
     <!-- ── Chat panel ────────────────────────────────────────────────────────── -->
     <div id="chat-panel">
         <div id="conversation">
@@ -1128,19 +1138,12 @@
         </div>
 
         <div id="input-bar">
-            <div id="input-top-row">
-                <div id="model-chips">
-                    <button class="model-chip active" data-mode="fast">⚡ Fast</button>
-                    <button class="model-chip" data-mode="claude">🧠 Claude</button>
-                    <button class="model-chip" data-mode="gpt">🔮 GPT</button>
-                </div>
-                <div class="input-actions">
-                    <button class="action-btn" id="clear-btn">Clear</button>
-                    <button class="action-btn" id="send-btn">Send</button>
-                </div>
-            </div>
             <div id="input-wrap">
                 <textarea id="text-input" placeholder="Type a question or add context..." rows="1"></textarea>
+            </div>
+            <div class="input-actions">
+                <button class="action-btn" id="clear-btn">Clear</button>
+                <button class="action-btn" id="send-btn">Send</button>
             </div>
         </div>
     </div>
@@ -1453,11 +1456,11 @@ function switchTab(tab) {
     notesPanel.style.display = tab === 'notes' ? 'flex' : 'none';
 }
 
-// ── Model chips ───────────────────────────────────────────────────────────────
-document.querySelectorAll('.model-chip').forEach(chip => {
+// ── Model chips (in #model-bar — global across both tabs) ─────────────────────
+document.querySelectorAll('#model-bar .model-chip').forEach(chip => {
     chip.addEventListener('click', () => {
         chatMode = chip.dataset.mode;
-        document.querySelectorAll('.model-chip').forEach(c => c.classList.toggle('active', c.dataset.mode === chatMode));
+        document.querySelectorAll('#model-bar .model-chip').forEach(c => c.classList.toggle('active', c.dataset.mode === chatMode));
     });
 });
 
@@ -2179,7 +2182,7 @@ async function runNotesAI(mode) {
 
     try {
         const channel = mode === 'summarize' ? 'notes:summarize' : 'notes:extract-actions';
-        const result = await ipcRenderer.invoke(channel, fullText);
+        const result = await ipcRenderer.invoke(channel, { text: fullText, chatMode });
         summaryEl.classList.remove('loading');
         bodyEl.innerHTML = md(result);
         bodyEl.scrollTop = 0;
