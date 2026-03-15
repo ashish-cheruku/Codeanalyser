@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Environment — NEVER commit real keys
+.env
+
+# Electron Forge build output
+out/
+dist/
+
+# Claude Code session data
+.claude/
+
+# macOS
+.DS_Store
