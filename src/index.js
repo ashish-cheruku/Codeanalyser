@@ -95,12 +95,15 @@ function setupIpc() {
     });
 
     // ── When renderer gets transcription, optionally auto-send to AI ──────────
-    ipcMain.on('ai:respond-to-transcription', async (_, text) => {
+    ipcMain.on('ai:respond-to-transcription', async (_, payload) => {
+        const text     = typeof payload === 'string' ? payload : (payload?.text     || '');
+        const chatMode = typeof payload === 'object'  ? (payload?.chatMode || 'fast') : 'fast';
         try {
             sendToRenderer('status-update', 'Thinking...');
-            await ai.sendMessage(text);
+            await ai.sendMessage(text, chatMode);
             sendToRenderer('status-update', 'Listening...');
         } catch (err) {
+            sendToRenderer('ai-error', err.message);
             sendToRenderer('status-update', `Error: ${err.message}`);
         }
     });
@@ -115,6 +118,7 @@ function setupIpc() {
             sendToRenderer('status-update', 'Listening...');
             return { success: true };
         } catch (err) {
+            sendToRenderer('ai-error', err.message);
             sendToRenderer('status-update', `Error: ${err.message}`);
             return { success: false, error: err.message };
         }
