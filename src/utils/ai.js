@@ -140,18 +140,34 @@ async function streamAnthropic({ apiKey, model, systemPrompt, messages }) {
     return fullText;
 }
 
+const DEFAULT_SYSTEM_PROMPT =
+    'You are an expert software engineer and code analyst. ' +
+    'Answer questions precisely and accurately based on the code and context provided. ' +
+    'If you are not sure about something, say so — do not guess or hallucinate function names, ' +
+    'APIs, or behaviour. When referencing code, cite the exact file path and line numbers. ' +
+    'Keep answers concise and direct.';
+
 // ── Build context-enriched system prompt ─────────────────────────────────────
 async function buildSystemPrompt(userMessage) {
     const settings = storage.getSettings();
     const creds    = storage.getCredentials();
-    let sysPrompt  = settings.systemPrompt || 'You are a helpful AI assistant. Provide clear, concise answers.';
+    let sysPrompt  = settings.systemPrompt || DEFAULT_SYSTEM_PROMPT;
 
     const cbStats = codebase.getIndexStats();
     if (cbStats) {
         const geminiApiKey = (creds.geminiApiKey || '').trim() || null;
-        const recentCtx    = conversationHistory.slice(-2).map(m => m.content).join(' ').slice(0, 300);
-        const query        = recentCtx ? `${userMessage} ${recentCtx}` : userMessage;
-        const chunks       = await codebase.search(query, 5, geminiApiKey);
+
+        // Only use recent *user* messages to enrich the search query — never
+        // assistant replies, which can pull in unrelated code from prior answers.
+        const recentUserCtx = conversationHistory
+            .filter(m => m.role === 'user')
+            .slice(-2)
+            .map(m => m.content)
+            .join(' ')
+            .slice(0, 200);
+        const query = recentUserCtx ? `${userMessage} ${recentUserCtx}` : userMessage;
+
+        const chunks = await codebase.search(query, 5, geminiApiKey);
         if (chunks.length > 0) {
             const ctx  = codebase.formatContext(chunks);
             const mode = cbStats.hasEmbeddings ? 'BM25 + semantic' : 'BM25';

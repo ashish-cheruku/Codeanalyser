@@ -39,7 +39,7 @@ const DEFAULT_SETTINGS = {
     provider: 'groq',
     groqModel: 'llama-3.3-70b-versatile',
     openRouterModel: 'anthropic/claude-3.5-sonnet',
-    systemPrompt: 'You are a helpful AI assistant. Listen carefully to the conversation and provide clear, concise, and accurate answers. Be direct and get straight to the point.',
+    systemPrompt: 'You are an expert software engineer and code analyst. Answer questions precisely and accurately based on the code and context provided. If you are not sure about something, say so — do not guess or hallucinate function names, APIs, or behaviour. When referencing code, cite the exact file path and line numbers. Keep answers concise and direct.',
     autoRespond: true,
 };
 
