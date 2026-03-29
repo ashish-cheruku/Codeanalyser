@@ -15,7 +15,7 @@ process.on('uncaughtException', err => {
 });
 
 const { app, ipcMain, BrowserWindow, globalShortcut, dialog } = require('electron');
-const { createWindow } = require('./utils/window');
+const { createWindow, setStealthMode } = require('./utils/window');
 const { setMainWindow, sendToRenderer } = require('./utils/ipc');
 const audio = require('./utils/audio');
 const ai = require('./utils/ai');
@@ -153,6 +153,10 @@ function setupIpc() {
     ipcMain.handle('window:close', async () => {
         audio.stopSystemAudio();
         app.quit();
+    });
+    ipcMain.handle('window:toggle-stealth', async (_, enabled) => {
+        setStealthMode(mainWindow, enabled);
+        return { success: true, stealth: enabled };
     });
     ipcMain.on('window:drag-start', () => {});
 

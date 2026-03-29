@@ -171,6 +171,23 @@
     }
     .icon-btn:hover { background: var(--surface-2); color: var(--text); }
     .icon-btn.danger:hover { background: rgba(248,113,113,0.1); color: var(--error); }
+    #stealth-btn {
+        padding: 4px 9px;
+        border-radius: 20px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--text-muted);
+        font-size: 11px; font-weight: 500;
+        cursor: pointer;
+        transition: all 0.15s;
+        white-space: nowrap;
+    }
+    #stealth-btn:hover { color: var(--text-dim); }
+    #stealth-btn.stealth-on {
+        background: rgba(96,165,250,0.1);
+        border-color: rgba(96,165,250,0.4);
+        color: var(--accent);
+    }
 
     /* ── Tab bar ─────────────────────────────────────────────────────────────── */
     #tab-bar {
@@ -1100,6 +1117,7 @@
         </div>
 
         <button class="icon-btn" id="load-codebase-btn" title="Load codebase folder" style="font-size:14px">📂</button>
+        <button class="stealth-on" id="stealth-btn" title="Stealth ON — hidden from screen share">Stealth ON</button>
         <button class="icon-btn" id="settings-btn" title="Settings">⚙</button>
         <button class="icon-btn" id="minimize-btn" title="Minimize">−</button>
         <button class="icon-btn danger" id="close-btn" title="Close">✕</button>
@@ -1679,6 +1697,17 @@ document.getElementById('clear-btn').addEventListener('click', async () => {
 // ── Window controls ───────────────────────────────────────────────────────────
 document.getElementById('minimize-btn').addEventListener('click', () => ipcRenderer.invoke('window:minimize'));
 document.getElementById('close-btn').addEventListener('click',    () => ipcRenderer.invoke('window:close'));
+
+// ── Stealth toggle ───────────────────────────────────────────────────────────
+let stealthMode = true;
+const stealthBtn = document.getElementById('stealth-btn');
+stealthBtn.addEventListener('click', async () => {
+    stealthMode = !stealthMode;
+    await ipcRenderer.invoke('window:toggle-stealth', stealthMode);
+    stealthBtn.textContent = stealthMode ? 'Stealth ON' : 'Stealth OFF';
+    stealthBtn.title = stealthMode ? 'Stealth ON — hidden from screen share' : 'Stealth OFF — visible in screen share';
+    stealthBtn.classList.toggle('stealth-on', stealthMode);
+});
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 const overlay = document.getElementById('settings-overlay');

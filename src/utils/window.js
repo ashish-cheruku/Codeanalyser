@@ -52,4 +52,11 @@ function createWindow() {
     return win;
 }
 
-module.exports = { createWindow };
+function setStealthMode(win, enabled) {
+    win.setContentProtection(enabled);
+    if (process.platform === 'darwin') {
+        try { win.setHiddenInMissionControl(enabled); } catch (_) {}
+    }
+}
+
+module.exports = { createWindow, setStealthMode };
