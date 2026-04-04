@@ -2,7 +2,7 @@
 
 const postgres = require('postgres');
 
-const CONNECTION_STRING = 'postgresql://neondb_owner:npg_2pEtPNMZeU6s@ep-plain-brook-am3kp0ea-pooler.c-5.us-east-1.aws.neon.tech/neondb?sslmode=require';
+const CONNECTION_STRING = process.env.NEON_DATABASE_URL || '';
 
 let sql = null;
 
