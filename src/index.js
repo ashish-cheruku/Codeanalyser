@@ -21,12 +21,25 @@ const audio = require('./utils/audio');
 const ai = require('./utils/ai');
 const storage  = require('./storage');
 const codebase = require('./utils/codebase');
+const db = require('./utils/db');
+const gitCollector = require('./utils/git-collector');
+const standupGenerator = require('./utils/standup-generator');
 
 let mainWindow = null;
 
 app.whenReady().then(() => {
     mainWindow = createWindow();
     setMainWindow(mainWindow);
+
+    // Initialize DB schema and start git polling (non-blocking — don't hold up IPC registration)
+    db.initSchema()
+        .then(() => {
+            console.log('[App] DB connected and schema ready');
+            gitCollector.startPolling();
+        })
+        .catch(err => {
+            console.error('[App] DB init failed:', err.message);
+        });
 
     // Wire up transcription → AI pipeline
     audio.setTranscribeCallback(ai.transcribeAudio);
@@ -64,6 +77,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
     globalShortcut.unregisterAll();
     audio.stopSystemAudio();
+    gitCollector.stopPolling();
 });
 
 app.on('activate', () => {
@@ -190,6 +204,40 @@ function setupIpc() {
         }
     });
 
+    ipcMain.handle('codebase:select-files', async () => {
+        const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+            properties: ['openFile', 'multiSelections'],
+            title: 'Select Files to Analyze',
+            filters: [
+                { name: 'All Supported', extensions: ['pdf','docx','doc','xlsx','xls','csv','txt','js','ts','tsx','jsx','py','java','go','rs','cpp','c','h','cs','rb','php','swift','kt','html','css','json','yaml','yml','md','sh','sql','xml','toml','vue','svelte'] },
+                { name: 'Documents', extensions: ['pdf','docx','doc','xlsx','xls','csv','txt'] },
+                { name: 'Code', extensions: ['js','ts','tsx','jsx','py','java','go','rs','cpp','c','h','cs','rb','php','swift','kt'] },
+                { name: 'All Files', extensions: ['*'] },
+            ],
+        });
+        if (canceled) return { canceled: true };
+
+        const creds = storage.getCredentials();
+        const geminiApiKey = (creds.geminiApiKey || '').trim() || null;
+
+        try {
+            const stats = await codebase.ingestFiles(
+                filePaths,
+                { geminiApiKey },
+                (done, total, phase) => {
+                    const label = phase === 'embedding'
+                        ? `Embedding ${done}/${total} chunks...`
+                        : `Processing ${done}/${total} files...`;
+                    sendToRenderer('codebase-progress', { done, total, phase, label });
+                }
+            );
+            sendToRenderer('codebase-loaded', stats);
+            return { success: true, ...stats };
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    });
+
     ipcMain.handle('codebase:clear', async () => {
         codebase.clearIndex();
         sendToRenderer('codebase-loaded', null);
@@ -238,6 +286,73 @@ function setupIpc() {
         const fs = require('fs');
         fs.writeFileSync(filePath, content, 'utf8');
         return { success: true, filePath };
+    });
+
+    // ── Standup ───────────────────────────────────────────────────────────────
+    ipcMain.handle('standup:get-today', async () => {
+        try {
+            return await standupGenerator.getTodayActivity();
+        } catch (err) {
+            console.error('[Standup] get-today error:', err.message);
+            return { commits: [], blocks: [], uncommitted: [], stats: [], repoNames: [], summary: { totalCommits: 0, totalRepos: 0, totalInsertions: 0, totalDeletions: 0 }, window: db.getStandupWindow() };
+        }
+    });
+
+    ipcMain.handle('standup:generate', async (_, chatMode) => {
+        try {
+            const result = await standupGenerator.generateReport(chatMode || 'claude');
+            return result;
+        } catch (err) {
+            console.error('[Standup] generate error:', err.message);
+            throw new Error(err.message);
+        }
+    });
+
+    ipcMain.handle('standup:get-history', async (_, limit) => {
+        try {
+            return await standupGenerator.getHistory(limit || 30);
+        } catch (err) {
+            console.error('[Standup] history error:', err.message);
+            return [];
+        }
+    });
+
+    ipcMain.handle('standup:get-report', async (_, dateStr) => {
+        try {
+            return await standupGenerator.getReportForDate(dateStr);
+        } catch (err) {
+            console.error('[Standup] get-report error:', err.message);
+            return null;
+        }
+    });
+
+    ipcMain.handle('standup:save-qa', async (_, { reportDate, question, answer, source }) => {
+        try {
+            await standupGenerator.saveQA(reportDate, question, answer, source);
+            return { success: true };
+        } catch (err) {
+            console.error('[Standup] save-qa error:', err.message);
+            return { success: false };
+        }
+    });
+
+    ipcMain.handle('standup:collect-now', async () => {
+        try {
+            const count = await gitCollector.collectAll();
+            return { success: true, newCommits: count };
+        } catch (err) {
+            console.error('[Standup] collect-now error:', err.message);
+            return { success: false, error: err.message };
+        }
+    });
+
+    ipcMain.handle('standup:get-context', async () => {
+        try {
+            return await standupGenerator.buildStandupContext();
+        } catch (err) {
+            console.error('[Standup] get-context error:', err.message);
+            return '';
+        }
     });
 
     // Debug log from renderer

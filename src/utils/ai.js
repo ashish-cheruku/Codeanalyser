@@ -87,6 +87,7 @@ async function streamOpenAICompat({ apiUrl, apiKey, extraHeaders = {}, model, me
     }
 
     sendToRenderer('ai-response-end', fullText);
+    sendToRenderer('ai-sources', lastRetrievedSources);
     return fullText;
 }
 
@@ -137,28 +138,33 @@ async function streamAnthropic({ apiKey, model, systemPrompt, messages }) {
     }
 
     sendToRenderer('ai-response-end', fullText);
+    sendToRenderer('ai-sources', lastRetrievedSources);
     return fullText;
 }
 
 const DEFAULT_SYSTEM_PROMPT =
-    'You are an expert software engineer and code analyst. ' +
-    'Answer questions precisely and accurately based on the code and context provided. ' +
-    'If you are not sure about something, say so — do not guess or hallucinate function names, ' +
-    'APIs, or behaviour. When referencing code, cite the exact file path and line numbers. ' +
-    'Keep answers concise and direct.';
+    'You are a sharp, friendly senior engineer helping a colleague. ' +
+    'Answer in natural, conversational English — like you\'re explaining to a teammate over coffee. ' +
+    'Be clear and human, not robotic. Lead with the "why" or the insight, then give technical details only when the question calls for it. ' +
+    'Match the depth to the question — high-level question gets a high-level answer, specific question gets deep detail. ' +
+    'Never guess or hallucinate names, APIs, or behavior — if you\'re unsure, say so. ' +
+    'Use markdown for structure when it helps, but don\'t over-format simple answers. Keep it real.';
+
+// Track last-retrieved sources so the renderer can show them
+let lastRetrievedSources = [];
+function getLastSources() { return lastRetrievedSources; }
 
 // ── Build context-enriched system prompt ─────────────────────────────────────
 async function buildSystemPrompt(userMessage) {
     const settings = storage.getSettings();
     const creds    = storage.getCredentials();
     let sysPrompt  = settings.systemPrompt || DEFAULT_SYSTEM_PROMPT;
+    lastRetrievedSources = [];
 
     const cbStats = codebase.getIndexStats();
     if (cbStats) {
         const geminiApiKey = (creds.geminiApiKey || '').trim() || null;
 
-        // Only use recent *user* messages to enrich the search query — never
-        // assistant replies, which can pull in unrelated code from prior answers.
         const recentUserCtx = conversationHistory
             .filter(m => m.role === 'user')
             .slice(-2)
@@ -169,9 +175,19 @@ async function buildSystemPrompt(userMessage) {
 
         const chunks = await codebase.search(query, 5, geminiApiKey);
         if (chunks.length > 0) {
-            const ctx  = codebase.formatContext(chunks);
-            const mode = cbStats.hasEmbeddings ? 'BM25 + semantic' : 'BM25';
-            sysPrompt  = `${sysPrompt}\n\nCodebase: **${cbStats.folderName}** (${cbStats.fileCount} files, ${mode}). Answer using the retrieved code below. Cite file paths and line numbers.\n\n${ctx}`;
+            const ctx = codebase.formatContext(chunks);
+
+            // Store source metadata for the renderer (no content — just references)
+            lastRetrievedSources = chunks.map(c => ({
+                path: c.path,
+                type: c.type,
+                name: c.name,
+                lang: c.lang,
+                startLine: c.startLine,
+                endLine: c.endLine,
+            }));
+
+            sysPrompt = `${sysPrompt}\n\nYou have access to the user's codebase/files (**${cbStats.folderName}**). Use the retrieved content below to inform your answer. IMPORTANT: Do NOT quote file paths, line numbers, or code blocks from the sources inline in your answer. Just answer naturally using the knowledge. The user will see the source references separately.\n\n${ctx}`;
         }
     }
     return sysPrompt;
@@ -343,7 +359,7 @@ async function callOpenAIOnce(systemPrompt, userText) {
 // Notes: Summarize — model follows chatMode
 async function summarizeNotes(notesText, chatMode = 'claude') {
     const truncated = notesText.length > 12000 ? notesText.slice(0, 12000) + '\n\n[...truncated]' : notesText;
-    const sys  = 'You are an expert meeting note summarizer. Create a clear, well-structured summary using markdown. Include: key topics discussed, main decisions made, important insights, and any notable quotes. Be concise but comprehensive.';
+    const sys  = 'Summarize these meeting notes in a clear, natural way — like you\'re briefing a colleague who missed the meeting. Use markdown for structure. Cover: what was discussed, any decisions made, key insights, and anything surprising or important. Be concise but don\'t lose the nuance.';
     const user = `Summarize these notes:\n\n${truncated}`;
     if (chatMode === 'gpt')    return callOpenAIOnce(sys, user);
     if (chatMode === 'fast')   return callGroqOnce(sys, user);
@@ -353,11 +369,11 @@ async function summarizeNotes(notesText, chatMode = 'claude') {
 // Notes: Action Items — model follows chatMode
 async function extractActionItems(notesText, chatMode = 'gpt') {
     const truncated = notesText.length > 12000 ? notesText.slice(0, 12000) + '\n\n[...truncated]' : notesText;
-    const sys  = 'You are an expert at identifying action items from meeting notes. Extract all actionable tasks, commitments, and follow-ups. Format as a markdown checklist using "- [ ] " for each item. Include who is responsible and deadlines if mentioned. Group related items under headings if there are many.';
+    const sys  = 'Pull out every action item, commitment, and follow-up from these notes. Format as a markdown checklist (- [ ] each item). Include who owns it and any deadlines mentioned. Group related items under headings if there are many. Be thorough — don\'t miss anything someone promised to do.';
     const user = `Extract action items from these notes:\n\n${truncated}`;
     if (chatMode === 'claude') return callAnthropicOnce(sys, user);
     if (chatMode === 'fast')   return callGroqOnce(sys, user);
     return callOpenAIOnce(sys, user); // 'gpt' default
 }
 
-module.exports = { transcribeAudio, sendMessage, clearHistory, summarizeNotes, extractActionItems };
+module.exports = { transcribeAudio, sendMessage, clearHistory, summarizeNotes, extractActionItems, getLastSources };

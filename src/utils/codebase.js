@@ -5,7 +5,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const os   = require('os');
 
-// ── Language map ──────────────────────────────────────────────────────────────
+// ── Language map (code files) ─────────────────────────────────────────────────
 const LANG_MAP = {
     '.js':  'javascript', '.mjs': 'javascript', '.cjs': 'javascript',
     '.ts':  'typescript', '.tsx': 'typescript', '.jsx': 'javascript',
@@ -26,6 +26,197 @@ const LANG_MAP = {
     '.vue': 'vue',        '.svelte':'svelte',
     '.tf':  'terraform',
 };
+
+// ── Document type map (non-code files) ───────────────────────────────────────
+const DOC_MAP = {
+    '.pdf':  'pdf',
+    '.docx': 'word',
+    '.doc':  'word',
+    '.xlsx': 'excel',
+    '.xls':  'excel',
+    '.csv':  'csv',
+    '.txt':  'text',
+    '.rtf':  'text',
+    '.log':  'text',
+    '.env':  'text',
+};
+
+// All supported extensions
+const ALL_SUPPORTED = new Set([...Object.keys(LANG_MAP), ...Object.keys(DOC_MAP)]);
+
+// ── Document parsers ─────────────────────────────────────────────────────────
+async function parsePDF(filePath) {
+    const { PDFParse } = require('pdf-parse');
+    const buffer = fs.readFileSync(filePath);
+    const parser = new PDFParse({ data: buffer });
+    const result = await parser.getText();
+    const text = result.text || '';
+    const pages = result.total || 0;
+    await parser.destroy().catch(() => {});
+    return { text, pages, meta: {} };
+}
+
+async function parseWord(filePath) {
+    const mammoth = require('mammoth');
+    const result = await mammoth.extractRawText({ path: filePath });
+    return { text: result.value || '', messages: result.messages || [] };
+}
+
+function parseExcel(filePath) {
+    const XLSX = require('xlsx');
+    const workbook = XLSX.readFile(filePath, { type: 'file' });
+    const sheets = [];
+    for (const name of workbook.SheetNames) {
+        const sheet = workbook.Sheets[name];
+        const csv = XLSX.utils.sheet_to_csv(sheet);
+        const json = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+        sheets.push({ name, csv, rows: json.length, cols: json[0] ? json[0].length : 0 });
+    }
+    return { sheets, sheetCount: sheets.length };
+}
+
+function parseCSV(filePath) {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    return { text: content, rows: content.split('\n').length };
+}
+
+// ── Document chunking ────────────────────────────────────────────────────────
+const DOC_CHUNK_CHARS = 2000;  // ~500 tokens per chunk
+const DOC_CHUNK_OVERLAP = 200; // overlap between chunks
+
+function chunkDocumentText(text, relPath, docType, meta = {}) {
+    if (!text || !text.trim()) return [];
+    const chunks = [];
+
+    // For short documents, single chunk
+    if (text.length <= DOC_CHUNK_CHARS) {
+        chunks.push({
+            id: `${relPath}:1`,
+            path: relPath,
+            lang: docType,
+            startLine: 1,
+            endLine: 1,
+            type: 'document',
+            name: path.basename(relPath),
+            content: `FILE: ${relPath} [${docType.toUpperCase()}]\n\n${text.trim()}`,
+        });
+        return chunks;
+    }
+
+    // Split by paragraphs first, then merge into chunks
+    const paragraphs = text.split(/\n\s*\n/).filter(p => p.trim());
+    let current = '';
+    let chunkIdx = 0;
+
+    for (const para of paragraphs) {
+        if (current.length + para.length > DOC_CHUNK_CHARS && current.trim()) {
+            chunkIdx++;
+            chunks.push({
+                id: `${relPath}:chunk-${chunkIdx}`,
+                path: relPath,
+                lang: docType,
+                startLine: chunkIdx,
+                endLine: chunkIdx,
+                type: 'document',
+                name: `${path.basename(relPath)} (part ${chunkIdx})`,
+                content: `FILE: ${relPath} [${docType.toUpperCase()}] (part ${chunkIdx})\n\n${current.trim()}`,
+            });
+            // Keep overlap
+            const words = current.split(/\s+/);
+            current = words.slice(-Math.floor(DOC_CHUNK_OVERLAP / 5)).join(' ') + '\n\n' + para;
+        } else {
+            current += (current ? '\n\n' : '') + para;
+        }
+    }
+
+    // Last chunk
+    if (current.trim()) {
+        chunkIdx++;
+        chunks.push({
+            id: `${relPath}:chunk-${chunkIdx}`,
+            path: relPath,
+            lang: docType,
+            startLine: chunkIdx,
+            endLine: chunkIdx,
+            type: 'document',
+            name: `${path.basename(relPath)} (part ${chunkIdx})`,
+            content: `FILE: ${relPath} [${docType.toUpperCase()}] (part ${chunkIdx})\n\n${current.trim()}`,
+        });
+    }
+
+    // Add overview chunk
+    const preview = text.slice(0, 500).trim();
+    const metaStr = meta.pages ? `Pages: ${meta.pages}` : meta.sheetCount ? `Sheets: ${meta.sheetCount}` : '';
+    chunks.unshift({
+        id: `${relPath}:overview`,
+        path: relPath,
+        lang: docType,
+        startLine: 1,
+        endLine: chunks.length,
+        type: 'file-overview',
+        name: relPath,
+        content: `FILE: ${relPath} [${docType.toUpperCase()}]${metaStr ? ' | ' + metaStr : ''}\n\nPreview:\n${preview}${text.length > 500 ? '\n...' : ''}`,
+    });
+
+    return chunks;
+}
+
+function chunkExcelData(sheets, relPath) {
+    const chunks = [];
+
+    for (const sheet of sheets) {
+        const sheetLabel = `${relPath} → Sheet: ${sheet.name}`;
+
+        // If small sheet, single chunk
+        if (sheet.csv.length <= DOC_CHUNK_CHARS) {
+            chunks.push({
+                id: `${relPath}:${sheet.name}`,
+                path: relPath,
+                lang: 'excel',
+                startLine: 1,
+                endLine: sheet.rows,
+                type: 'spreadsheet',
+                name: `${path.basename(relPath)} [${sheet.name}]`,
+                content: `SPREADSHEET: ${sheetLabel} (${sheet.rows} rows × ${sheet.cols} cols)\n\n${sheet.csv}`,
+            });
+        } else {
+            // Split CSV by rows into chunks
+            const lines = sheet.csv.split('\n');
+            const header = lines[0] || '';
+            const ROWS_PER_CHUNK = 50;
+
+            for (let i = 1; i < lines.length; i += ROWS_PER_CHUNK) {
+                const slice = lines.slice(i, i + ROWS_PER_CHUNK);
+                const chunkNum = Math.floor(i / ROWS_PER_CHUNK) + 1;
+                chunks.push({
+                    id: `${relPath}:${sheet.name}:rows-${i}-${i + slice.length}`,
+                    path: relPath,
+                    lang: 'excel',
+                    startLine: i,
+                    endLine: i + slice.length,
+                    type: 'spreadsheet',
+                    name: `${path.basename(relPath)} [${sheet.name}] rows ${i}-${i + slice.length}`,
+                    content: `SPREADSHEET: ${sheetLabel} (rows ${i}-${i + slice.length})\n\nHeader: ${header}\n\n${slice.join('\n')}`,
+                });
+            }
+        }
+    }
+
+    // Overview
+    const sheetList = sheets.map(s => `  ${s.name}: ${s.rows} rows × ${s.cols} cols`).join('\n');
+    chunks.unshift({
+        id: `${relPath}:overview`,
+        path: relPath,
+        lang: 'excel',
+        startLine: 1,
+        endLine: 1,
+        type: 'file-overview',
+        name: relPath,
+        content: `SPREADSHEET: ${relPath}\nSheets:\n${sheetList}`,
+    });
+
+    return chunks;
+}
 
 // Directories that are never useful to index
 const IGNORE_DIRS = new Set([
@@ -95,7 +286,7 @@ function walkDir(dir, files = []) {
         if (e.isDirectory())   walkDir(full, files);
         else if (e.isFile()) {
             const ext = path.extname(e.name).toLowerCase();
-            if (LANG_MAP[ext]) files.push(full);
+            if (ALL_SUPPORTED.has(ext)) files.push(full);
         }
     }
     return files;
@@ -297,6 +488,43 @@ function makeOverviewChunk(relPath, lang, lines, semanticChunks) {
 }
 
 async function chunkFile(filePath, rootDir) {
+    const ext = path.extname(filePath).toLowerCase();
+    const relPath = path.relative(rootDir, filePath);
+    const docType = DOC_MAP[ext];
+
+    // ── Document files (PDF, Word, Excel, CSV) ──────────────────────────────
+    if (docType) {
+        try {
+            const stat = fs.statSync(filePath);
+            if (stat.size > 20 * 1024 * 1024) return []; // 20MB cap for documents
+
+            if (docType === 'pdf') {
+                const { text, pages } = await parsePDF(filePath);
+                return chunkDocumentText(text, relPath, 'pdf', { pages });
+            }
+            if (docType === 'word') {
+                const { text } = await parseWord(filePath);
+                return chunkDocumentText(text, relPath, 'word');
+            }
+            if (docType === 'excel') {
+                const { sheets, sheetCount } = parseExcel(filePath);
+                return chunkExcelData(sheets, relPath);
+            }
+            if (docType === 'csv') {
+                const { text } = parseCSV(filePath);
+                return chunkDocumentText(text, relPath, 'csv');
+            }
+            if (docType === 'text') {
+                const text = await fsp.readFile(filePath, 'utf-8');
+                return chunkDocumentText(text, relPath, 'text');
+            }
+        } catch (err) {
+            console.error(`[codebase] Failed to parse ${relPath}:`, err.message);
+            return [];
+        }
+    }
+
+    // ── Code files (existing logic) ─────────────────────────────────────────
     let content, lines;
     try {
         const stat = fs.statSync(filePath);
@@ -306,9 +534,7 @@ async function chunkFile(filePath, rootDir) {
         lines = content.split('\n');
     } catch (_) { return []; }
 
-    const ext      = path.extname(filePath).toLowerCase();
     const lang     = LANG_MAP[ext] || 'text';
-    const relPath  = path.relative(rootDir, filePath);
     const importCtx = extractImportBlock(lines, lang);
 
     let semantic = [];
@@ -416,6 +642,8 @@ const CODE_LANGS = new Set([
 // BM25 weight per chunk — penalise broad/doc chunks so source code dominates
 function chunkWeight(c) {
     if (c.type === 'file-overview') return 0.35; // broad summaries, not specific code
+    if (c.type === 'document')      return 0.85; // document content — important for Q&A
+    if (c.type === 'spreadsheet')   return 0.80; // spreadsheet data — important for Q&A
     if (!CODE_LANGS.has(c.lang))    return 0.45; // markdown, yaml, json, toml, etc.
     return 1.0;
 }
@@ -646,4 +874,74 @@ function getIndexStats() {
     };
 }
 
-module.exports = { ingestFolder, loadSavedIndex, search, formatContext, clearIndex, getIndexStats };
+// ── Ingest individual files (adds to existing index) ────────────────────────
+async function ingestFiles(filePaths, { geminiApiKey = null } = {}, onProgress = null) {
+    const newChunks = [];
+    const rootDir = filePaths.length === 1
+        ? path.dirname(filePaths[0])
+        : findCommonParent(filePaths);
+
+    for (let i = 0; i < filePaths.length; i++) {
+        const fp = filePaths[i];
+        const ext = path.extname(fp).toLowerCase();
+        if (!ALL_SUPPORTED.has(ext)) {
+            console.log(`[codebase] Skipping unsupported: ${fp}`);
+            continue;
+        }
+        const chunks = await chunkFile(fp, rootDir);
+        newChunks.push(...chunks);
+        if (onProgress) onProgress(i + 1, filePaths.length, 'indexing');
+    }
+
+    if (!newChunks.length) return { folderName: 'files', fileCount: 0, chunkCount: 0, hasEmbeddings: false };
+
+    // Merge with existing index or create new
+    const allChunks = idx ? [...idx.chunks, ...newChunks] : newChunks;
+    const bm25 = buildBM25Index(allChunks);
+
+    // Build embeddings for new chunks only, merge with existing
+    let embeddings = idx ? (idx.embeddings || []) : [];
+    if (geminiApiKey) {
+        if (onProgress) onProgress(0, newChunks.length, 'embedding');
+        const newEmbeddings = await buildEmbeddings(newChunks, geminiApiKey, onProgress);
+        embeddings = [...embeddings, ...newEmbeddings];
+    } else {
+        embeddings = [...embeddings, ...new Array(newChunks.length).fill(null)];
+    }
+
+    const fileCount = (idx ? idx.fileCount : 0) + filePaths.length;
+    const folderName = idx ? idx.folderName : path.basename(rootDir);
+
+    idx = {
+        chunks: allChunks, bm25, embeddings,
+        folderPath: idx ? idx.folderPath : rootDir,
+        folderName: folderName + (idx ? '' : ' (files)'),
+        fileCount, chunkCount: allChunks.length,
+    };
+
+    saveIndex().catch(err => console.error('[codebase] Save failed:', err.message));
+
+    return {
+        folderName: idx.folderName,
+        fileCount: idx.fileCount,
+        chunkCount: idx.chunkCount,
+        hasEmbeddings: !!(embeddings && embeddings.some(Boolean)),
+        addedFiles: filePaths.length,
+        addedChunks: newChunks.length,
+    };
+}
+
+function findCommonParent(paths) {
+    if (!paths.length) return '.';
+    const parts = paths[0].split(path.sep);
+    let common = parts.length;
+    for (let i = 1; i < paths.length; i++) {
+        const p = paths[i].split(path.sep);
+        let j = 0;
+        while (j < common && j < p.length && parts[j] === p[j]) j++;
+        common = j;
+    }
+    return parts.slice(0, common).join(path.sep) || '.';
+}
+
+module.exports = { ingestFolder, ingestFiles, loadSavedIndex, search, formatContext, clearIndex, getIndexStats };

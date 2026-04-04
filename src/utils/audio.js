@@ -10,6 +10,10 @@ const MIN_BUFFER_BYTES = 24000 * 2 * 0.3; // 0.3s minimum for normal VAD trigger
 const FLUSH_MIN_BYTES  = 24000 * 2 * 0.1; // 0.1s minimum to bother flushing on toggle
 const RMS_THRESHOLD = 0.008;              // below this = silence
 const MIN_REQUEST_INTERVAL_MS = 2000;    // minimum gap between transcriptions
+const MAX_CHUNK_SECONDS = 15;            // force-flush after this much continuous speech
+const MAX_CHUNK_BYTES = 24000 * 2 * MAX_CHUNK_SECONDS;  // 720,000 bytes
+const OVERLAP_SECONDS = 2;              // overlap between forced chunks to avoid cutting words
+const OVERLAP_BYTES = 24000 * 2 * OVERLAP_SECONDS;      // 96,000 bytes
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let systemAudioEnabled = true;
@@ -49,6 +53,23 @@ function flushBuffer(state, source) {
     state.buffer = Buffer.alloc(0);
     state.silenceStart = null;
     state.speechDetected = false;
+    state.lastTranscription = Date.now();
+
+    const header = createWavHeader(audioData.length);
+    fireTranscription(Buffer.concat([header, audioData]), source);
+}
+
+// Force-flush during continuous speech — keeps overlap so words at boundaries aren't cut.
+// Unlike flushBuffer (which drains everything on toggle-off), this preserves the tail.
+function forceFlush(state, source) {
+    if (state.buffer.length < MAX_CHUNK_BYTES) return;
+
+    const audioData = state.buffer;
+    const overlap = state.buffer.slice(state.buffer.length - OVERLAP_BYTES);
+
+    state.buffer = overlap;
+    state.speechDetected = true;   // keep flag — we're mid-speech
+    state.silenceStart = null;
     state.lastTranscription = Date.now();
 
     const header = createWavHeader(audioData.length);
@@ -110,10 +131,9 @@ function processChunk(chunk, state, source) {
         }
     }
 
-    // Prevent buffer from growing indefinitely (cap at ~30s)
-    const MAX_BYTES = 24000 * 2 * 30;
-    if (state.buffer.length > MAX_BYTES) {
-        state.buffer = state.buffer.slice(state.buffer.length - MAX_BYTES);
+    // Force-flush if buffer exceeds MAX_CHUNK_SECONDS during continuous speech
+    if (state.buffer.length >= MAX_CHUNK_BYTES && state.speechDetected) {
+        forceFlush(state, source);
     }
 }
 
